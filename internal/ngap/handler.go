@@ -445,6 +445,9 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 	var id, idType string
 	var gmmMessage *nas.GmmMessage
 	var nasMsgType, regReqType uint8
+	// #WNC STMSI-FALLBACK/TRUST-GUTI
+	// True when the identity below came from the NAS identity fallback.
+	var usedNasIdentityFallback bool
 	// Get nasMsgType to send corresponding NAS reject to UE when amfUe is not found.
 	nasMsg, err := nas_security.DecodePlainNasNoIntegrityCheck(nASPDU.Value)
 	if err == nil && nasMsg.GmmMessage != nil {
@@ -474,15 +477,30 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 
 		id, idType, err = amf_nas.GetNas5GSMobileIdentity(gmmMessage)
 		ran.Log.Infof("5GSMobileIdentity [%q:%q, err: %v]", idType, id, err)
-	} else if nasMsgType == nas.MsgTypeServiceRequest &&
-		factory.AmfConfig.Configuration.UseNasIdentityIfNgapSTmsiMissing {
-		// [WNC] Fallback: NGAP IE "5G-S-TMSI" is missing, so read the 5G-S-TMSI from NAS IE
-		// "5GS mobile identity" in the Service Request. See useNasIdentityIfNgapSTmsiMissing
-		// in config/amfcfg.yaml.
+	} else if fallback, ok := getNasIdentityFallbackCase(nasMsgType, regReqType); ok &&
+		factory.AmfConfig.Configuration.IsNasIdentityFallbackEnabled(fallback.configName) {
+		// #WNC STMSI-FALLBACK
+		// NGAP IE "5G-S-TMSI" is missing, so read the UE identity from NAS IE "5GS mobile
+		// identity" instead. See nasIdentityFallbackIfNgapSTmsiMissing in config/amfcfg.yaml.
 		id, idType, err = amf_nas.GetNas5GSMobileIdentity(gmmMessage)
-		ranUe.Log.Warnf("[WNC] Service Request without NGAP IE \"5G-S-TMSI\"; using NAS IE "+
-			"\"5GS mobile identity\" instead [%q:%q, err: %v]", idType, id, err)
+		usedNasIdentityFallback = true
+		// #WNC STMSI-FALLBACK/DEREG-MAC
+		ranUe.UsedNasIdentityFallback = true
+		ranUe.Log.Warnf("#WNC STMSI-FALLBACK/%s %s without NGAP IE \"5G-S-TMSI\"; %q is in "+
+			"nasIdentityFallbackIfNgapSTmsiMissing, so using NAS IE \"5GS mobile identity\" "+
+			"[%q:%q, err: %v]", fallback.logTag, fallback.description, fallback.configName, idType, id, err)
 	} else {
+		// #WNC STMSI-FALLBACK
+		// Log which case reached the stock reject below, and why.
+		if ok {
+			ranUe.Log.Warnf("#WNC STMSI-FALLBACK/%s %s without NGAP IE \"5G-S-TMSI\"; %q is not in "+
+				"nasIdentityFallbackIfNgapSTmsiMissing, so sending ErrorIndication and "+
+				"UEContextReleaseCommand", fallback.logTag, fallback.description, fallback.configName)
+		} else {
+			ranUe.Log.Warnf("#WNC STMSI-FALLBACK/UNSUPPORTED NAS message type %d (registration type %d) "+
+				"without NGAP IE \"5G-S-TMSI\" has no NAS identity fallback, so sending ErrorIndication "+
+				"and UEContextReleaseCommand", nasMsgType, regReqType)
+		}
 		// Missing NGAP 5G-S-TMSI IE
 		var iesCriticalityDiagnostics ngapType.CriticalityDiagnosticsIEList
 		ranUe.Log.Warnf("Missing 5G-S-TMSI IE in InitialUEMessage; send ErrorIndication")
@@ -500,6 +518,12 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 	// In this case, create a new amfUe to handle the following registration procedure.
 	var isInvalidGUTI bool = (idType == "5G-GUTI")
 	amfUe, ok := findAmfUe(ran, id, idType)
+	// #WNC STMSI-FALLBACK/TRUST-GUTI
+	// Stock code never uses a stored context for a 5G-GUTI. For a 5G-GUTI read by the NAS identity
+	// fallback, trustGutiInNasIdentityFallback can allow it. See trustFallbackGuti.
+	if isInvalidGUTI && usedNasIdentityFallback {
+		isInvalidGUTI = !trustFallbackGuti(ranUe, id, amfUe, ok)
+	}
 	if ok && !isInvalidGUTI {
 		// TODO: invoke Namf_Communication_UEContextTransfer if serving AMF has changed since
 		// last Registration Request procedure
@@ -559,6 +583,68 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 	}
 	ranUe.InitialUEMessage = pdu
 	amf_nas.HandleNAS(ranUe, ngapType.ProcedureCodeInitialUEMessage, nASPDU.Value, true)
+}
+
+// #WNC STMSI-FALLBACK
+// nasIdentityFallbackCase is one NAS message that can give the UE identity when the NGAP IE
+// "5G-S-TMSI" is missing. configName is the value in nasIdentityFallbackIfNgapSTmsiMissing,
+// and logTag is the sub-topic in the "#WNC STMSI-FALLBACK/<logTag>" log lines.
+type nasIdentityFallbackCase struct {
+	configName  string
+	logTag      string
+	description string
+}
+
+// #WNC STMSI-FALLBACK
+// getNasIdentityFallbackCase returns false for a NAS message that has no fallback, including a
+// NAS-PDU that did not decode (nasMsgType 0). Initial Registration is not listed, because the
+// stock code already reads its identity from NAS.
+func getNasIdentityFallbackCase(nasMsgType, regReqType uint8) (nasIdentityFallbackCase, bool) {
+	switch nasMsgType {
+	case nas.MsgTypeServiceRequest:
+		return nasIdentityFallbackCase{factory.NasIdFallbackServiceRequest,
+			"SERVICE-REQ", "Service Request"}, true
+	case nas.MsgTypeRegistrationRequest:
+		switch regReqType {
+		case nasMessage.RegistrationType5GSMobilityRegistrationUpdating:
+			return nasIdentityFallbackCase{factory.NasIdFallbackMobilityRegistrationUpdating,
+				"MOBILITY-REG", "Registration Request (mobility registration updating)"}, true
+		case nasMessage.RegistrationType5GSPeriodicRegistrationUpdating:
+			return nasIdentityFallbackCase{factory.NasIdFallbackPeriodicRegistrationUpdating,
+				"PERIODIC-REG", "Registration Request (periodic registration updating)"}, true
+		case nasMessage.RegistrationType5GSEmergencyRegistration:
+			return nasIdentityFallbackCase{factory.NasIdFallbackEmergencyRegistration,
+				"EMERGENCY-REG", "Registration Request (emergency registration)"}, true
+		}
+	case nas.MsgTypeDeregistrationRequestUEOriginatingDeregistration:
+		return nasIdentityFallbackCase{factory.NasIdFallbackDeregistrationRequest,
+			"DEREG-REQ", "Deregistration Request (UE originating)"}, true
+	}
+	return nasIdentityFallbackCase{}, false
+}
+
+// #WNC STMSI-FALLBACK/TRUST-GUTI
+// trustFallbackGuti reports whether the AMF may use the stored UE context that findAmfUe found
+// for a 5G-GUTI read by the NAS identity fallback, and logs the decision. AmfUeFindByGuti matches
+// the full GUTI, including PLMN and AMF ID, so only a GUTI that this AMF issued can match. Trust
+// does not skip security: nas.HandleNAS still sets MacFailed for a plain or wrongly protected
+// message, and then SecurityContextIsValid() is false.
+func trustFallbackGuti(ranUe *context.RanUe, guti string, amfUe *context.AmfUe, found bool) bool {
+	if !factory.AmfConfig.Configuration.TrustGutiInNasIdentityFallback {
+		ranUe.Log.Warnf("#WNC STMSI-FALLBACK/TRUST-GUTI-OFF 5G-GUTI %q from the NAS identity fallback is "+
+			"not used to find a stored UE context, because trustGutiInNasIdentityFallback is false", guti)
+		return false
+	}
+	if found {
+		ranUe.Log.Warnf("#WNC STMSI-FALLBACK/TRUST-GUTI-FOUND 5G-GUTI %q from the NAS identity fallback "+
+			"matches the stored UE context of SUPI %q; trustGutiInNasIdentityFallback is true, so using "+
+			"that context", guti, amfUe.Supi)
+	} else {
+		ranUe.Log.Warnf("#WNC STMSI-FALLBACK/TRUST-GUTI-NOT-FOUND 5G-GUTI %q from the NAS identity "+
+			"fallback matches no stored UE context (for example after an AMF restart); the stock code "+
+			"handles the message as an unknown UE", guti)
+	}
+	return true
 }
 
 func findAmfUe(ran *context.AmfRan, id, idType string) (*context.AmfUe, bool) {

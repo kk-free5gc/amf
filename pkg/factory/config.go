@@ -7,6 +7,7 @@ package factory
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -102,10 +103,25 @@ type Configuration struct {
 	// a default PDU session. The held connection is bounded by the gNB's RRC inactivity timer,
 	// exactly like a real FOR=1 UE. Default false = stock behaviour.
 	TreatInitialRegAsFollowOn bool `yaml:"treatInitialRegAsFollowOn,omitempty" valid:"type(bool),optional"`
-	// [WNC] Fallback for a Service Request without NGAP IE "5G-S-TMSI": when true, the AMF
-	// reads the 5G-S-TMSI from NAS IE "5GS mobile identity" in the Service Request instead.
-	// Default false = stock behaviour. See useNasIdentityIfNgapSTmsiMissing in config/amfcfg.yaml.
-	UseNasIdentityIfNgapSTmsiMissing bool `yaml:"useNasIdentityIfNgapSTmsiMissing,omitempty" valid:"type(bool),optional"`
+	// #WNC STMSI-FALLBACK/CONFIG
+	// NAS messages for which the AMF reads the UE identity from NAS IE "5GS mobile identity"
+	// when the InitialUEMessage has no NGAP IE "5G-S-TMSI". Each entry is one of the
+	// NasIdFallback* names below. An empty or absent list = stock behaviour (ErrorIndication,
+	// then UEContextReleaseCommand). See nasIdentityFallbackIfNgapSTmsiMissing in
+	// config/amfcfg.yaml. Replaces the old bool useNasIdentityIfNgapSTmsiMissing.
+	NasIdentityFallbackIfNgapSTmsiMissing []string `yaml:"nasIdentityFallbackIfNgapSTmsiMissing,omitempty" valid:"optional"`
+	// #WNC STMSI-FALLBACK/TRUST-GUTI
+	// When true and the NAS identity fallback read a 5G-GUTI, the AMF uses the stored UE context
+	// whose GUTI matches it exactly, instead of treating every 5G-GUTI as unverified. Default
+	// false = stock behaviour. See trustGutiInNasIdentityFallback in config/amfcfg.yaml.
+	TrustGutiInNasIdentityFallback bool `yaml:"trustGutiInNasIdentityFallback,omitempty" valid:"type(bool),optional"`
+	// #WNC STMSI-FALLBACK/DEREG-MAC
+	// When true, a Deregistration Request whose identity came from the NAS identity fallback must
+	// pass the NAS integrity check. If it fails, the AMF only releases the N2 connection and keeps
+	// the UE context. Default false = stock behaviour, which does not check the MAC of a
+	// Deregistration Request. See requireMacForNasIdentityFallbackDeregistration in
+	// config/amfcfg.yaml.
+	RequireMacForNasIdentityFallbackDeregistration bool `yaml:"requireMacForNasIdentityFallbackDeregistration,omitempty" valid:"type(bool),optional"`
 	// [WNC] For a PDU Session Establishment Request without S-NSSAI IE: when true, prefer the
 	// only Default S-NSSAI if it is in the Allowed NSSAI (TS 23.502 clause 4.3.2.2.1). Default
 	// false = stock: the first Allowed S-NSSAI. See preferSubscribedDefaultInAllowedNssai in
@@ -200,6 +216,24 @@ func (c *Configuration) validate() (bool, error) {
 			if v != "namf-comm" && v != "namf-evts" && v != "namf-mt" && v != "namf-loc" && v != "namf-oam" {
 				err := fmt.Errorf("invalid ServiceNameList: %s,"+
 					" value should be namf-comm or namf-evts or namf-mt or namf-loc or namf-oam", v)
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			return false, error(errs)
+		}
+	}
+
+	// #WNC STMSI-FALLBACK/CONFIG
+	// Reject a misspelled name, so a typo does not silently turn the fallback off.
+	if c.NasIdentityFallbackIfNgapSTmsiMissing != nil {
+		var errs govalidator.Errors
+		for _, v := range c.NasIdentityFallbackIfNgapSTmsiMissing {
+			if !isNasIdFallbackName(v) {
+				err := fmt.Errorf("invalid NasIdentityFallbackIfNgapSTmsiMissing: %s, value should be %s or %s or %s or %s or %s",
+					v, NasIdFallbackServiceRequest, NasIdFallbackMobilityRegistrationUpdating,
+					NasIdFallbackPeriodicRegistrationUpdating, NasIdFallbackEmergencyRegistration,
+					NasIdFallbackDeregistrationRequest)
 				errs = append(errs, err)
 			}
 		}
@@ -357,6 +391,39 @@ func (c *Configuration) validate() (bool, error) {
 	}
 
 	return true, nil
+}
+
+// #WNC STMSI-FALLBACK/CONFIG
+// Values allowed in nasIdentityFallbackIfNgapSTmsiMissing. Each one names a NAS message that
+// arrives in an InitialUEMessage and carries NAS IE "5GS mobile identity".
+const (
+	// Service Request
+	NasIdFallbackServiceRequest = "serviceRequest"
+	// Registration Request, 5GS registration type 0x02
+	NasIdFallbackMobilityRegistrationUpdating = "mobilityRegistrationUpdating"
+	// Registration Request, 5GS registration type 0x03
+	NasIdFallbackPeriodicRegistrationUpdating = "periodicRegistrationUpdating"
+	// Registration Request, 5GS registration type 0x04
+	NasIdFallbackEmergencyRegistration = "emergencyRegistration"
+	// Deregistration Request (UE originating deregistration)
+	NasIdFallbackDeregistrationRequest = "deregistrationRequest"
+)
+
+// #WNC STMSI-FALLBACK/CONFIG
+func isNasIdFallbackName(name string) bool {
+	switch name {
+	case NasIdFallbackServiceRequest, NasIdFallbackMobilityRegistrationUpdating,
+		NasIdFallbackPeriodicRegistrationUpdating, NasIdFallbackEmergencyRegistration,
+		NasIdFallbackDeregistrationRequest:
+		return true
+	}
+	return false
+}
+
+// #WNC STMSI-FALLBACK/CONFIG
+// IsNasIdentityFallbackEnabled reports whether nasIdentityFallbackIfNgapSTmsiMissing lists name.
+func (c *Configuration) IsNasIdentityFallbackEnabled(name string) bool {
+	return slices.Contains(c.NasIdentityFallbackIfNgapSTmsiMissing, name)
 }
 
 type Sbi struct {

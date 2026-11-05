@@ -7,7 +7,10 @@ import (
 	gmm_common "github.com/free5gc/amf/internal/gmm/common"
 	"github.com/free5gc/amf/internal/logger"
 	"github.com/free5gc/amf/internal/nas/nas_security"
+	ngap_message "github.com/free5gc/amf/internal/ngap/message"
+	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/nas"
+	"github.com/free5gc/ngap/ngapType"
 )
 
 func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, initialMessage bool) {
@@ -46,6 +49,14 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 	ranUe.AmfUe.NasPduValue = nasPdu
 	ranUe.AmfUe.MacFailed = !integrityProtected
 
+	// #WNC STMSI-FALLBACK/DEREG-MAC
+	// Stop here, before the GMM state machine moves to DeregistrationInitiated.
+	if blockFallbackDeregistration(ranUe, msg, initialMessage) {
+		ngap_message.SendUEContextReleaseCommand(ranUe, amf_context.UeContextN2NormalRelease,
+			ngapType.CausePresentNas, ngapType.CauseNasPresentNormalRelease)
+		return
+	}
+
 	if ranUe.AmfUe.SecurityContextIsValid() && ranUe.HoldingAmfUe != nil {
 		gmm_common.ClearHoldingRanUe(ranUe.HoldingAmfUe.RanUe[ranUe.Ran.AnType])
 		ranUe.HoldingAmfUe = nil
@@ -54,6 +65,34 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 	if errDispatch := Dispatch(ranUe.AmfUe, ranUe.Ran.AnType, procedureCode, msg); errDispatch != nil {
 		ranUe.AmfUe.NASLog.Errorf("Handle NAS Error: %v", errDispatch)
 	}
+}
+
+// #WNC STMSI-FALLBACK/DEREG-MAC
+// blockFallbackDeregistration reports whether HandleNAS must drop a Deregistration Request that
+// arrived in an InitialUEMessage whose UE identity came from the NAS identity fallback, and logs
+// the decision. Stock free5gc never checks the MAC of a Deregistration Request: nas_security.Decode
+// accepts an initial one with a failed MAC, and gmm.HandleDeregistrationRequest does not read
+// MacFailed. requireMacForNasIdentityFallbackDeregistration adds that check for the fallback case.
+func blockFallbackDeregistration(ranUe *amf_context.RanUe, msg *nas.Message, initialMessage bool) bool {
+	if !initialMessage || !ranUe.UsedNasIdentityFallback || msg.GmmMessage == nil ||
+		msg.GmmMessage.GetMessageType() != nas.MsgTypeDeregistrationRequestUEOriginatingDeregistration {
+		return false
+	}
+	if !ranUe.AmfUe.MacFailed {
+		ranUe.Log.Infof("#WNC STMSI-FALLBACK/DEREG-MAC-OK Deregistration Request passed the NAS " +
+			"integrity check, so handling it")
+		return false
+	}
+	if !factory.AmfConfig.Configuration.RequireMacForNasIdentityFallbackDeregistration {
+		ranUe.Log.Warnf("#WNC STMSI-FALLBACK/DEREG-MAC-NOT-REQUIRED Deregistration Request failed the " +
+			"NAS integrity check; requireMacForNasIdentityFallbackDeregistration is false, so handling it " +
+			"as stock free5gc does")
+		return false
+	}
+	ranUe.Log.Warnf("#WNC STMSI-FALLBACK/DEREG-MAC-FAILED Deregistration Request failed the NAS " +
+		"integrity check; requireMacForNasIdentityFallbackDeregistration is true, so keeping the UE " +
+		"context and sending UEContextReleaseCommand")
+	return true
 }
 
 // Get5GSMobileIdentityFromNASPDU is used to find MobileIdentity from plain nas
@@ -66,6 +105,11 @@ func GetNas5GSMobileIdentity(gmmMessage *nas.GmmMessage) (string, string, error)
 		mobileId, mobileIdType, err = gmmMessage.RegistrationRequest.MobileIdentity5GS.GetMobileIdentity()
 	} else if gmmMessage.GmmHeader.GetMessageType() == nas.MsgTypeServiceRequest {
 		mobileId, mobileIdType, err = gmmMessage.ServiceRequest.TMSI5GS.Get5GSTMSI()
+	} else if gmmMessage.GmmHeader.GetMessageType() == nas.MsgTypeDeregistrationRequestUEOriginatingDeregistration {
+		// #WNC STMSI-FALLBACK/DEREG-REQ
+		// Read the identity for nasIdentityFallbackIfNgapSTmsiMissing value deregistrationRequest.
+		mobileId, mobileIdType, err = gmmMessage.DeregistrationRequestUEOriginatingDeregistration.
+			MobileIdentity5GS.GetMobileIdentity()
 	} else {
 		err = fmt.Errorf("gmmMessageType: [%d] is not RegistrationRequest or ServiceRequest",
 			gmmMessage.GmmHeader.GetMessageType())

@@ -62,6 +62,10 @@ type RanUe struct {
 	InitialUEMessage      []byte
 	RRCEstablishmentCause string // Received from initial ue message; pattern: ^[0-9a-fA-F]+$
 	UeContextRequest      bool   // Receive UEContextRequest IE from RAN
+	// #WNC STMSI-FALLBACK/DEREG-MAC
+	// True when the AMF found this UE through the NAS identity fallback, because the
+	// InitialUEMessage had no NGAP IE "5G-S-TMSI". nas.HandleNAS reads it.
+	UsedNasIdentityFallback bool
 
 	/* send initial context setup request or not*/
 	InitialContextSetup bool
