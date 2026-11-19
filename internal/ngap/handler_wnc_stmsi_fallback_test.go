@@ -409,3 +409,33 @@ func TestReplayAirplaneModeDeregistration(t *testing.T) {
 		})
 	}
 }
+
+// #WNC GUTI-PLMN/S-TMSI-LOOKUP
+// TestFindAmfUeBySTmsiAnyServedGuami checks that findAmfUe finds a UE by its 5G-S-TMSI whichever
+// served GUAMI its 5G-GUTI uses. Stock code tried only ServedGuamiList[0], so a UE on the 310-260
+// GUAMI (cafe03) got Service Reject.
+func TestFindAmfUeBySTmsiAnyServedGuami(t *testing.T) {
+	NewAmfContext(amf_context.GetSelf())
+	amfSelf := amf_context.GetSelf()
+	amfSelf.ServedGuamiList = []models.Guami{
+		{PlmnId: &models.PlmnIdNid{Mcc: "466", Mnc: "11"}, AmfId: "cafe00"},
+		{PlmnId: &models.PlmnIdNid{Mcc: "310", Mnc: "260"}, AmfId: "cafe03"},
+	}
+	ueOn310260 := amfSelf.NewAmfUe("imsi-310260000013069")
+	ueOn310260.Guti = "310260cafe0300000005"
+	ueOn46611 := amfSelf.NewAmfUe("imsi-466110000000001")
+	ueOn46611.Guti = "46611cafe0000000006"
+	ran := NewAmfRan(new(ngaptesting.SctpConnStub))
+
+	// 5G-S-TMSI = AMF Set ID + AMF Pointer (fe03 for cafe03, fe00 for cafe00) + 5G-TMSI
+	amfUe, ok := findAmfUe(ran, "fe0300000005", "5G-S-TMSI")
+	require.True(t, ok)
+	require.Same(t, ueOn310260, amfUe)
+
+	amfUe, ok = findAmfUe(ran, "fe0000000006", "5G-S-TMSI")
+	require.True(t, ok)
+	require.Same(t, ueOn46611, amfUe)
+
+	_, ok = findAmfUe(ran, "fe0300000099", "5G-S-TMSI")
+	require.False(t, ok)
+}

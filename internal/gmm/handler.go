@@ -634,6 +634,8 @@ func HandleRegistrationRequest(ue *context.AmfUe, anType models.AccessType, proc
 			ue.RatType = ue.RanUe[anType].Ran.UeRatType()
 		}
 	}
+	// #WNC GUTI-PLMN/SERVING-PLMN
+	amfSelf.SetServingPlmn(ue)
 
 	// Check TAI
 	if !context.InTaiList(ue.Tai, amfSelf.SupportTaiLists) {
@@ -851,6 +853,8 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 	// }
 
 	amfSelf.AllocateRegistrationArea(ue, anType)
+	// #WNC GUTI-PLMN/REALLOCATE
+	amfSelf.AlignGutiWithServingPlmn(ue)
 	ue.GmmLog.Debugf("Use original GUTI[%s]", ue.Guti)
 
 	assignLadnInfo(ue, anType)
@@ -930,6 +934,9 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 	ue.GmmLog.Infoln("Handle MobilityAndPeriodicRegistrationUpdating")
 
 	amfSelf := context.GetSelf()
+	// #WNC GUTI-PLMN/REALLOCATE
+	// Runs before both Registration Accepts below.
+	amfSelf.AlignGutiWithServingPlmn(ue)
 
 	if ue.RegistrationRequest.UpdateType5GS != nil {
 		if ue.RegistrationRequest.UpdateType5GS.GetNGRanRcu() == nasMessage.NGRanRadioCapabilityUpdateNeeded {
@@ -1733,6 +1740,8 @@ func HandleIdentityResponse(ue *context.AmfUe, identityResponse *nasMessage.Iden
 		} else {
 			ue.Suci = suci
 			ue.PlmnId = util.PlmnIdStringToModels(plmnId)
+			// #WNC GUTI-PLMN/SERVING-PLMN
+			context.GetSelf().SetServingPlmn(ue)
 		}
 		ue.GmmLog.Debugf("get SUCI: %s", ue.Suci)
 	case nasMessage.MobileIdentity5GSType5gGuti:

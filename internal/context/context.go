@@ -248,6 +248,62 @@ func (context *AMFContext) SelectServedGuami(plmnId *models.PlmnId) models.Guami
 	return context.ServedGuamiList[0]
 }
 
+// #WNC GUTI-PLMN
+// servingPlmnFromTai returns the PLMN of the TAI that the gNB reported for the UE, which is the
+// PLMN of the cell the UE camps on. ok is false while the TAI is not known yet.
+func servingPlmnFromTai(ue *AmfUe) (plmnId models.PlmnId, ok bool) {
+	if ue.Tai.PlmnId == nil || ue.Tai.PlmnId.Mcc == "" || ue.Tai.PlmnId.Mnc == "" {
+		return models.PlmnId{}, false
+	}
+	return models.PlmnId{Mcc: ue.Tai.PlmnId.Mcc, Mnc: ue.Tai.PlmnId.Mnc}, true
+}
+
+// #WNC GUTI-PLMN/SERVING-PLMN
+// SetServingPlmn sets ue.PlmnId to the PLMN of the UE's TAI. Stock free5gc sets ue.PlmnId from
+// whichever identity the UE sent last: the home PLMN of a SUCI, or the PLMN of a 5G-GUTI. A
+// 5G-GUTI from an earlier AMF instance can hold a PLMN other than the cell's, for example 466-11
+// for a 310-260 SIM. The AM policy, the UDM registration and the SMF ServingNetwork all read
+// ue.PlmnId, so call this right after ue.Tai or ue.PlmnId changes during a registration.
+func (context *AMFContext) SetServingPlmn(ue *AmfUe) {
+	servingPlmn, ok := servingPlmnFromTai(ue)
+	if !ok || (ue.PlmnId.Mcc == servingPlmn.Mcc && ue.PlmnId.Mnc == servingPlmn.Mnc) {
+		return
+	}
+	ue.GmmLog.Infof("#WNC GUTI-PLMN/SERVING-PLMN ue.PlmnId %s-%s -> %s-%s (PLMN of the UE's TAI)",
+		ue.PlmnId.Mcc, ue.PlmnId.Mnc, servingPlmn.Mcc, servingPlmn.Mnc)
+	ue.PlmnId = servingPlmn
+}
+
+// #WNC GUTI-PLMN/REALLOCATE
+// AlignGutiWithServingPlmn gives the UE a new 5G-GUTI when the PLMN and AMF ID of its current
+// 5G-GUTI differ from the served GUAMI of the UE's TAI PLMN. NewAmfUe allocates the first 5G-GUTI
+// before the AMF has decoded any identity, so that 5G-GUTI always uses ServedGuamiList[0]. Call
+// this before each Registration Accept, which carries ue.Guti to the UE.
+//
+// The PLMN of the 5G-GUTI also decides whether the gNB gets the 5G-S-TMSI of the MTK test UE.
+// While that UE held a 466-11 5G-GUTI on a 310-260 cell, it sent randomValue in RRCSetupRequest,
+// so no InitialUEMessage carried the NGAP IE "5G-S-TMSI" (see #WNC STMSI-FALLBACK). After this
+// function gave it a 310-260 5G-GUTI, its Service Requests, Deregistration Requests and
+// Initial Registrations arrived with that IE. TS 24.501 clause 5.3.1.1 does not require this
+// change: the registration area held the cell's TAI in both cases.
+func (context *AMFContext) AlignGutiWithServingPlmn(ue *AmfUe) {
+	servingPlmn, ok := servingPlmnFromTai(ue)
+	if !ok {
+		return
+	}
+	servedGuami := context.SelectServedGuami(&servingPlmn)
+	guamiPrefix := servedGuami.PlmnId.Mcc + servedGuami.PlmnId.Mnc + servedGuami.AmfId
+	if strings.HasPrefix(ue.Guti, guamiPrefix) && len(ue.Guti) == len(guamiPrefix)+8 {
+		return
+	}
+	oldGuti := ue.Guti
+	context.FreeTmsi(int64(ue.Tmsi))
+	ue.Tmsi = context.TmsiAllocate()
+	ue.Guti = guamiPrefix + fmt.Sprintf("%08x", ue.Tmsi)
+	ue.GmmLog.Infof("#WNC GUTI-PLMN/REALLOCATE 5G-GUTI %q -> %q (served GUAMI of TAI PLMN %s-%s)",
+		oldGuti, ue.Guti, servingPlmn.Mcc, servingPlmn.Mnc)
+}
+
 func (context *AMFContext) AllocateRegistrationArea(ue *AmfUe, anType models.AccessType) {
 	// clear the previous registration area if need
 	if len(ue.RegistrationArea[anType]) > 0 {

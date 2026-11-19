@@ -652,8 +652,6 @@ func findAmfUe(ran *context.AmfRan, id, idType string) (*context.AmfUe, bool) {
 	var ok bool
 
 	amfSelf := context.GetSelf()
-	servedGuami := amfSelf.ServedGuamiList[0]
-	tmpRegionID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.AmfId)
 
 	switch idType {
 	case "SUPI":
@@ -666,9 +664,20 @@ func findAmfUe(ran *context.AmfRan, id, idType string) (*context.AmfUe, bool) {
 		ran.Log.Debugf("5G-GUTI %s", id)
 		amfUe, ok = amfSelf.AmfUeFindByGuti(id)
 	case "5G-S-TMSI":
-		id = servedGuami.PlmnId.Mcc + servedGuami.PlmnId.Mnc + ngapConvert.BitStringToHex(&tmpRegionID) + id
-		ran.Log.Debugf("5G-S-TMSI %s", id)
-		amfUe, ok = amfSelf.AmfUeFindByGuti(id)
+		// #WNC GUTI-PLMN/S-TMSI-LOOKUP
+		// A 5G-S-TMSI holds no PLMN and no AMF Region ID. Stock code rebuilt the 5G-GUTI with
+		// ServedGuamiList[0] only, so it missed a UE whose 5G-GUTI uses another served GUAMI, as
+		// AlignGutiWithServingPlmn assigns. Rebuild it with each served GUAMI. The 5G-TMSI is
+		// unique in this AMF, so at most one UE matches.
+		sTmsi := id
+		for _, servedGuami := range amfSelf.ServedGuamiList {
+			regionID, _, _ := ngapConvert.AmfIdToNgap(servedGuami.AmfId)
+			id = servedGuami.PlmnId.Mcc + servedGuami.PlmnId.Mnc + ngapConvert.BitStringToHex(&regionID) + sTmsi
+			ran.Log.Debugf("5G-S-TMSI %s", id)
+			if amfUe, ok = amfSelf.AmfUeFindByGuti(id); ok {
+				break
+			}
+		}
 	}
 	return amfUe, ok
 }
