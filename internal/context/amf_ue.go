@@ -178,6 +178,10 @@ type AmfUe struct {
 	NetworkSlicingSubscriptionChanged bool
 	SdmSubscriptionId                 string
 	UeCmRegistered                    map[models.AccessType]bool
+	// #WNC UECM-GUAMI
+	// UeCmGuami holds the GUAMI that UeCmRegistration sent to the UDM for each access type.
+	// UeCmDeregistration must send the same GUAMI, or the UDM answers 403 INVALID_GUAMI.
+	UeCmGuami map[models.AccessType]models.Guami
 	/* T3513(Paging) */
 	T3513 *Timer // for paging
 	/* T3565(Notification) */
@@ -400,6 +404,8 @@ func (ue *AmfUe) init() {
 	ue.onGoing[models.AccessType__3_GPP_ACCESS].Procedure = OnGoingProcedureNothing
 	ue.ReleaseCause = make(map[models.AccessType]*CauseAll)
 	ue.UeCmRegistered = make(map[models.AccessType]bool)
+	// #WNC UECM-GUAMI
+	ue.UeCmGuami = make(map[models.AccessType]models.Guami)
 	ue.GmmLog = logger.GmmLog
 	ue.NASLog = logger.GmmLog
 	ue.ProducerLog = logger.ProducerLog
