@@ -248,7 +248,7 @@ func (context *AMFContext) SelectServedGuami(plmnId *models.PlmnId) models.Guami
 	return context.ServedGuamiList[0]
 }
 
-// #WNC UECM-GUAMI
+// #WNC UECM-GUAMI/DEREGISTRATION
 // UeCmDeregistrationGuami returns the GUAMI for the UECM deregistration of the UE on anType. That
 // is the GUAMI that UeCmRegistration sent, because the UDM compares the two and answers 403
 // INVALID_GUAMI when they differ. When no registration GUAMI is stored, the function falls back to
@@ -257,7 +257,7 @@ func (context *AMFContext) UeCmDeregistrationGuami(ue *AmfUe, anType models.Acce
 	if guami, ok := ue.UeCmGuami[anType]; ok {
 		return guami
 	}
-	ue.GmmLog.Warnf("#WNC UECM-GUAMI no GUAMI stored from the UECM registration on %s; "+
+	ue.GmmLog.Warnf("#WNC UECM-GUAMI/NOT-STORED no GUAMI stored from the UECM registration on %s; "+
 		"using the served GUAMI of ue.PlmnId %s-%s", anType, ue.PlmnId.Mcc, ue.PlmnId.Mnc)
 	return context.SelectServedGuami(&ue.PlmnId)
 }

@@ -8,7 +8,7 @@ import (
 	"github.com/free5gc/openapi/models"
 )
 
-// #WNC UECM-GUAMI
+// #WNC UECM-GUAMI/DEREGISTRATION
 func TestUeCmDeregistrationGuami(t *testing.T) {
 	amfSelf := newGutiPlmnTestContext()
 	guami46611 := amfSelf.ServedGuamiList[0]

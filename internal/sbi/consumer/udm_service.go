@@ -420,7 +420,7 @@ func (s *nudmService) UeCmRegistration(
 			&regReq)
 		if localErr == nil {
 			ue.UeCmRegistered[accessType] = true
-			// #WNC UECM-GUAMI
+			// #WNC UECM-GUAMI/STORE
 			ue.UeCmGuami[accessType] = servedGuami
 			return nil, nil
 		} else {
@@ -460,7 +460,7 @@ func (s *nudmService) UeCmRegistration(
 
 		if localErr == nil {
 			ue.UeCmRegistered[accessType] = true
-			// #WNC UECM-GUAMI
+			// #WNC UECM-GUAMI/STORE
 			ue.UeCmGuami[accessType] = servedGuami
 			return nil, nil
 		} else {
@@ -501,7 +501,7 @@ func (s *nudmService) UeCmDeregistration(
 
 	switch accessType {
 	case models.AccessType__3_GPP_ACCESS:
-		// #WNC UECM-GUAMI
+		// #WNC UECM-GUAMI/DEREGISTRATION
 		// Send the GUAMI of the UECM registration. Stock code sent ServedGuamiList[0], which differs
 		// from the registration GUAMI whenever SelectServedGuami picked another served GUAMI.
 		guami := amfSelf.UeCmDeregistrationGuami(ue, accessType)
@@ -539,7 +539,7 @@ func (s *nudmService) UeCmDeregistration(
 			}
 		}
 	case models.AccessType_NON_3_GPP_ACCESS:
-		// #WNC UECM-GUAMI
+		// #WNC UECM-GUAMI/DEREGISTRATION
 		guami := amfSelf.UeCmDeregistrationGuami(ue, accessType)
 		modificationData := models.AmfNon3GppAccessRegistrationModification{
 			Guami:     &guami,
