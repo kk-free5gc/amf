@@ -865,7 +865,24 @@ func BuildConfigurationUpdateCommand(ue *context.AmfUe, anType models.AccessType
 		}
 		// Universal Time and Local Time Zone
 		now := time.Now()
-		universalTimeAndLocalTimeZone := nasConvert.EncodeUniversalTimeAndLocalTimeZoneToNas(now)
+		// #WNC NAS-TIME/UTC TS 24.008 clause 10.5.3.9 says the time fields must hold UTC.
+		// The same clause says the time zone field must hold the offset from UTC to
+		// local time.
+		// EncodeUniversalTimeAndLocalTimeZoneToNas copies the time fields from its
+		// argument as they are, without converting them to UTC.
+		// EncodeUniversalTimeAndLocalTimeZoneToNas copies the time zone field from the
+		// zone of its argument.
+		// Example: the AMF host runs in Asia/Taipei (UTC+8), and the UTC time is 09:09:24.
+		//   Before: time.Now() is host local time, so the time fields are 17:09:24 and
+		//           the time zone is +8.
+		//           The UE adds +8 to 17:09:24, and its clock shows 01:09:24, 8 hours ahead.
+		//   After:  now.UTC() is the same moment in UTC, so the time fields are 09:09:24
+		//           and the time zone is +0.
+		//           SetTimeZone then changes the time zone to the host offset +8.
+		//           The UE adds +8 to 09:09:24, and its clock shows the correct 17:09:24.
+		universalTimeAndLocalTimeZone := nasConvert.EncodeUniversalTimeAndLocalTimeZoneToNas(now.UTC())
+		hostTimeZone := nasConvert.EncodeLocalTimeZoneToNas(nasConvert.GetTimeZone(now))
+		universalTimeAndLocalTimeZone.SetTimeZone(hostTimeZone.GetTimeZone())
 		universalTimeAndLocalTimeZone.SetIei(nasMessage.ConfigurationUpdateCommandUniversalTimeAndLocalTimeZoneType)
 		configurationUpdateCommand.UniversalTimeAndLocalTimeZone = &universalTimeAndLocalTimeZone
 
